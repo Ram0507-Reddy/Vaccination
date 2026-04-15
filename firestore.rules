@@ -1,0 +1,75 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper functions for common checks
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+    
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    function hasRole(role) {
+      return isSignedIn() && getUserData().role == role;
+    }
+
+    // --- USERS COLLECTION ---
+    match /users/{userId} {
+      // Users can read their own profile; Admins and Doctors can read all (to find patients)
+      allow read: if isSignedIn() && (isOwner(userId) || hasRole('admin') || hasRole('doctor'));
+      
+      // Only the user themselves can update their profile (e.g. status) or Admin
+      allow update: if isSignedIn() && (isOwner(userId) || hasRole('admin'));
+      
+      // Anyone can create a user profile (Signup)
+      allow create: if true; 
+      
+      // Only Admin can delete users
+      allow delete: if hasRole('admin');
+    }
+
+    // --- VACCINATIONS COLLECTION ---
+    match /vaccinations/{vaxId} {
+      // Patients can only read their own records
+      allow read: if isSignedIn() && (request.auth.uid == resource.data.userId || hasRole('doctor') || hasRole('admin'));
+      
+      // Only Doctors can create records (log a dose)
+      // NoSQL Injection Protection: Validate data types
+      allow create: if hasRole('doctor') 
+        && request.resource.data.userId is string
+        && request.resource.data.dose is string
+        && request.resource.data.vaccine is string
+        && request.resource.data.timestamp is timestamp;
+      
+      // Records should not be easily updated/deleted for audit integrity
+      allow update, delete: if hasRole('admin');
+    }
+
+    // --- INVENTORY COLLECTION ---
+    match /inventory/{itemId} {
+      allow read: if isSignedIn();
+      allow write: if hasRole('admin');
+    }
+
+    // --- DELIVERY LOGS ---
+    match /delivery_logs/{logId} {
+      allow read: if hasRole('admin') || hasRole('doctor');
+      // API Route uses Admin SDK/Server-side which bypasses rules, 
+      // but let's allow service-level write if needed.
+      allow create: if isSignedIn(); 
+      allow update, delete: if hasRole('admin');
+    }
+
+    // --- SYSTEM COLLECTION (Stats) ---
+    match /system/{docId} {
+      allow read: if isSignedIn();
+      allow write: if hasRole('admin');
+    }
+  }
+}
